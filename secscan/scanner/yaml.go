@@ -6,21 +6,35 @@ import (
 )
 
 var (
-	usesRe      = regexp.MustCompile(`^\s*(?:-\s+)?uses:\s*(['"]?)([^'"\s#]*)`)
+	// usesRe finds every `uses` key on a line: block style (`- uses:`,
+	// `uses:`) and flow style (`{uses: …}`), with the key optionally quoted.
+	usesRe      = regexp.MustCompile(`(^\s*(?:-\s+)?|[{,]\s*)(['"]?)uses(['"]?):\s*(['"]?)([^'"\s#,{}]*)`)
+	listItemRe  = regexp.MustCompile(`^\s*-(?:\s|$)`)
+	jobsKeyRe   = regexp.MustCompile(`^\s*(['"]?)jobs(['"]?):\s*(?:#.*)?$`)
 	shaRef      = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
 	digestRef   = regexp.MustCompile(`@sha256:[0-9a-fA-F]{64}$`)
-	scriptKeyRe = regexp.MustCompile(`^\s*(?:-\s+)?(?:run|script):(?:\s|$)`)
+	scriptKeyRe = regexp.MustCompile(`^\s*(?:-\s+)?(['"]?)(?:run|script)(['"]?):(?:\s|$)`)
 )
 
-// mutableUses reports whether the `uses:` value on line i is anything other
+// mutableUses reports whether a `uses:` reference on line i is anything other
 // than a local action, a digest-pinned container or an action pinned to a full
-// commit sha. Only the value itself counts; a sha in a trailing comment does not.
+// commit sha. Only the value itself counts; a sha in a trailing comment does
+// not. A block-style `uses` key is a reference only where a step or a job may
+// hold one, so an env variable or input named `uses` is not.
 func mutableUses(lines []string, i int) bool {
-	m := usesRe.FindStringSubmatch(lines[i])
-	if m == nil {
-		return false
+	for _, m := range usesRe.FindAllStringSubmatch(lines[i], -1) {
+		block := !strings.ContainsAny(m[1], "{,")
+		if block && !usesIsReference(lines, i) {
+			continue
+		}
+		if mutableRef(m[5]) {
+			return true
+		}
 	}
-	ref := m[2]
+	return false
+}
+
+func mutableRef(ref string) bool {
 	switch {
 	case ref == "":
 		return false
@@ -31,6 +45,40 @@ func mutableUses(lines []string, i int) bool {
 	}
 	at := strings.LastIndexByte(ref, '@')
 	return at < 0 || !shaRef.MatchString(ref[at+1:])
+}
+
+// usesIsReference: `- uses:` starts a step; a `uses:` inside a list item is a
+// step key; a `uses:` directly under a job id (itself under `jobs:`) calls a
+// reusable workflow. Anything else (env, with, inputs) is plain data.
+func usesIsReference(lines []string, i int) bool {
+	if listItemRe.MatchString(lines[i]) {
+		return true
+	}
+	p := parentLine(lines, i)
+	if p < 0 {
+		return false
+	}
+	if listItemRe.MatchString(lines[p]) {
+		return true
+	}
+	pp := parentLine(lines, p)
+	return pp >= 0 && jobsKeyRe.MatchString(lines[pp])
+}
+
+// parentLine is the nearest earlier non-blank, non-comment line indented less
+// than line i, or -1.
+func parentLine(lines []string, i int) int {
+	ind := indent(lines[i])
+	for j := i - 1; j >= 0; j-- {
+		t := strings.TrimSpace(lines[j])
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if indent(lines[j]) < ind {
+			return j
+		}
+	}
+	return -1
 }
 
 // inScriptValue reports whether line i is part of a `run:` (shell) or

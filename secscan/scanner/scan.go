@@ -72,7 +72,7 @@ func (r Report) Failed() bool {
 
 // inlineIgnore is `secscan:ignore RULE-ID reason`, on the matched line or the
 // line above it. A suppression without a reason is ignored on purpose.
-var inlineIgnore = regexp.MustCompile(`secscan:ignore\s+([A-Z0-9-]+)(.*)$`)
+var inlineIgnore = regexp.MustCompile(`secscan:ignore\s+([A-Z0-9-]+)(\s.*)?$`)
 
 // reasonText must remain once comment syntax and separators are stripped.
 var reasonText = regexp.MustCompile(`[\pL\pN]`)

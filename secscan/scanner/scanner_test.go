@@ -256,6 +256,8 @@ func TestScriptInjectionOnlyInScriptValues(t *testing.T) {
 		{"with input", "jobs:\n  a:\n    steps:\n      - uses: ./act\n        with:\n          title: ${{ github.event.pull_request.title }}\n", 0},
 		{"inline run", "jobs:\n  a:\n    steps:\n      - run: echo \"${{ github.head_ref }}\"\n", 1},
 		{"block run", "jobs:\n  a:\n    steps:\n      - name: x\n        run: |\n          if true; then\n            echo \"${{ github.event.pull_request.title }}\"\n          fi\n", 1},
+		{"quoted run key", "jobs:\n  a:\n    steps:\n      - 'run': 'echo \"${{ github.event.pull_request.title }}\"'\n", 1},
+		{"quoted block key", "jobs:\n  a:\n    steps:\n      - \"run\": |\n          echo \"${{ github.event.pull_request.title }}\"\n", 1},
 		{"github-script", "jobs:\n  a:\n    steps:\n      - uses: ./gs\n        with:\n          script: |\n            core.info(`${{ github.event.issue.title }}`)\n", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -284,7 +286,14 @@ func TestActionPinningClassifiesTheWholeRef(t *testing.T) {
 		{"      - uses: actions/checkout@v4 # " + sha, 1},
 		{"      - uses: actions/checkout@" + sha + "x", 1},
 		{"      - uses: docker://alpine:3", 1},
-		{"    uses: org/repo/.github/workflows/ci.yml@main", 1},
+		{"steps: [{uses: actions/checkout@v4}]", 1},
+		{"steps: [{name: a, 'uses': actions/checkout@v4}]", 1},
+		{"steps: [{uses: actions/checkout@" + sha + "}]", 0},
+		{"jobs:\n  call:\n    uses: org/repo/.github/workflows/ci.yml@main", 1},
+		{"jobs:\n  call:\n    uses: org/repo/.github/workflows/ci.yml@" + sha, 0},
+		{"jobs:\n  a:\n    steps:\n      - name: x\n        uses: actions/checkout@v4", 1},
+		{"jobs:\n  a:\n    env:\n      uses: enabled\n    steps:\n      - uses: actions/checkout@" + sha, 0},
+		{"jobs:\n  a:\n    steps:\n      - uses: ./act\n        with:\n          uses: enabled", 0},
 	} {
 		if n := ruleHits(scanTree(t, map[string]string{".github/workflows/ci.yml": c.line + "\n"}, Config{}))["SEC-CI-ACTION-NOT-PINNED"]; n != c.want {
 			t.Errorf("%q: hits = %d, want %d", c.line, n, c.want)
@@ -299,6 +308,8 @@ func TestInlineSuppressionNeedsReasonText(t *testing.T) {
 	}{
 		{"// secscan:ignore SEC-EXEC-C-UNSAFE-STRING", false},
 		{"// secscan:ignore SEC-EXEC-C-UNSAFE-STRING --", false},
+		{"// secscan:ignore SEC-EXEC-C-UNSAFE-STRINGs", false},
+		{"// secscan:ignore SEC-EXEC-C-UNSAFE-STRINGs and more words", false},
 		{"// secscan:ignore SEC-EXEC-C-UNSAFE-STRING -- ", false},
 		{"/* secscan:ignore SEC-EXEC-C-UNSAFE-STRING */", false},
 		{"/* secscan:ignore SEC-EXEC-C-UNSAFE-STRING -- */", false},
