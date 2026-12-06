@@ -26,6 +26,9 @@ type Rule struct {
 	// shipped behaviour. Config.ScanDocs / ScanTests widen every rule.
 	Docs  bool
 	Tests bool
+	// Check, when set, must also accept the match: it sees the whole file so a
+	// rule can require YAML context or classify a value the regexp extracted.
+	Check func(lines []string, i int) bool
 }
 
 // DocPath and TestPath classify a slash-separated path relative to the root.
@@ -240,8 +243,8 @@ var Rules = []Rule{
 		Remediation: "Pin the action to a full 40-character commit sha and keep the version in a trailing comment.",
 		Tags:        []string{"supply-chain", "ci", "cwe-494"},
 		Files:       workflowRe,
-		Match:       regexp.MustCompile(`uses:\s*[A-Za-z0-9._\-]+/[A-Za-z0-9._\-/]+@(?:[^0-9a-f\s]|[0-9a-f]{1,39}(?:\s|$))`),
-		Allow:       regexp.MustCompile(`@[0-9a-f]{40}`),
+		Match:       usesRe,
+		Check:       mutableUses,
 	},
 	{
 		ID:          "SEC-CI-PULL-REQUEST-TARGET",
@@ -272,5 +275,6 @@ var Rules = []Rule{
 		Tags:        []string{"ci", "cwe-78"},
 		Files:       workflowRe,
 		Match:       regexp.MustCompile(`\$\{\{\s*github\.(event\.(issue|pull_request|comment|head_commit)\.[A-Za-z_.]*(title|body|message|name|label)|head_ref)[^}]*\}\}`),
+		Check:       inScriptValue,
 	},
 }

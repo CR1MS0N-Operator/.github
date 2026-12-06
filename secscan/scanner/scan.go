@@ -15,7 +15,7 @@ import (
 
 // Version is the scanner version, reported in every output format. Bump it
 // whenever a rule is added, removed or changes what it matches.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 const defaultMaxFileBytes = 2 << 20
 
@@ -72,7 +72,10 @@ func (r Report) Failed() bool {
 
 // inlineIgnore is `secscan:ignore RULE-ID reason`, on the matched line or the
 // line above it. A suppression without a reason is ignored on purpose.
-var inlineIgnore = regexp.MustCompile(`secscan:ignore\s+([A-Z0-9-]+)\s+(?:--\s*)?(\S.*?)\s*(?:\*/|-->)?\s*$`)
+var inlineIgnore = regexp.MustCompile(`secscan:ignore\s+([A-Z0-9-]+)(.*)$`)
+
+// reasonText must remain once comment syntax and separators are stripped.
+var reasonText = regexp.MustCompile(`[\pL\pN]`)
 
 // Scan runs every enabled rule over every selected file under opts.Root.
 func Scan(opts Options) (Report, error) {
@@ -211,7 +214,10 @@ func scanFile(rel string, data []byte, rules []activeRule, cfg Config, accepted 
 			if r.Allow != nil && r.Allow.MatchString(line) {
 				continue
 			}
-			evidence := strings.TrimSpace(line)
+			if r.Check != nil && !r.Check(lines, i) {
+				continue
+			}
+			evidence := redact(r.Rule, strings.TrimSpace(line))
 			if len(evidence) > 200 {
 				evidence = evidence[:200]
 			}
@@ -233,7 +239,7 @@ func scanFile(rel string, data []byte, rules []activeRule, cfg Config, accepted 
 				Remediation: r.Remediation,
 				Path:        rel,
 				Line:        i + 1,
-				Evidence:    redact(r.Rule, evidence),
+				Evidence:    evidence,
 				Fingerprint: fp,
 				Tags:        r.Tags,
 				severity:    r.severity,
@@ -248,30 +254,58 @@ func inlineReason(lines []string, i int, ruleID string) (string, bool) {
 			continue
 		}
 		m := inlineIgnore.FindStringSubmatch(lines[j])
-		if m != nil && m[1] == ruleID {
-			return m[2], true
+		if m == nil || m[1] != ruleID {
+			continue
+		}
+		reason := strings.TrimSpace(m[2])
+		for _, end := range []string{"*/", "-->"} {
+			reason = strings.TrimSpace(strings.TrimSuffix(reason, end))
+		}
+		reason = strings.TrimSpace(strings.TrimLeft(reason, "-—:"))
+		if reasonText.MatchString(reason) {
+			return reason, true
 		}
 	}
 	return "", false
 }
 
-// redact keeps secret values out of reports, logs and SARIF uploads: the
-// evidence for a secrets rule shows only where the match starts.
+// redact keeps secret values out of reports, logs and SARIF uploads. The
+// evidence for a secrets rule shows only where the match starts; evidence for
+// any other rule has every secrets-rule match on the line masked, so a secret
+// on a line that also trips, say, a cleartext-URL rule does not leak either.
 func redact(r Rule, evidence string) string {
-	for _, t := range r.Tags {
-		if t == "secrets" {
-			loc := r.Match.FindStringIndex(evidence)
-			if loc == nil {
-				return "[redacted]"
-			}
-			keep := loc[0] + 4
-			if keep > loc[1] {
-				keep = loc[1]
-			}
-			return evidence[:keep] + "[redacted]"
+	if isSecretRule(r) {
+		loc := r.Match.FindStringIndex(evidence)
+		if loc == nil {
+			return "[redacted]"
 		}
+		return evidence[:prefixEnd(loc)] + "[redacted]"
+	}
+	for _, sr := range Rules {
+		if !isSecretRule(sr) {
+			continue
+		}
+		evidence = sr.Match.ReplaceAllStringFunc(evidence, func(m string) string {
+			return m[:prefixEnd([]int{0, len(m)})] + "[redacted]"
+		})
 	}
 	return evidence
+}
+
+func isSecretRule(r Rule) bool {
+	for _, t := range r.Tags {
+		if t == "secrets" {
+			return true
+		}
+	}
+	return false
+}
+
+func prefixEnd(loc []int) int {
+	if loc[0]+4 > loc[1] {
+		return loc[1]
+	}
+	return loc[0] + 4
 }
 
 func isBinary(data []byte) bool {

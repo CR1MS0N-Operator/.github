@@ -245,3 +245,90 @@ func TestGlob(t *testing.T) {
 		}
 	}
 }
+
+func TestScriptInjectionOnlyInScriptValues(t *testing.T) {
+	const wf = ".github/workflows/ci.yml"
+	for _, c := range []struct {
+		name, body string
+		want       int
+	}{
+		{"env binding", "jobs:\n  a:\n    steps:\n      - env:\n          TITLE: ${{ github.event.pull_request.title }}\n        run: echo \"$TITLE\"\n", 0},
+		{"with input", "jobs:\n  a:\n    steps:\n      - uses: ./act\n        with:\n          title: ${{ github.event.pull_request.title }}\n", 0},
+		{"inline run", "jobs:\n  a:\n    steps:\n      - run: echo \"${{ github.head_ref }}\"\n", 1},
+		{"block run", "jobs:\n  a:\n    steps:\n      - name: x\n        run: |\n          if true; then\n            echo \"${{ github.event.pull_request.title }}\"\n          fi\n", 1},
+		{"github-script", "jobs:\n  a:\n    steps:\n      - uses: ./gs\n        with:\n          script: |\n            core.info(`${{ github.event.issue.title }}`)\n", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if n := ruleHits(scanTree(t, map[string]string{wf: c.body}, Config{}))["SEC-CI-SCRIPT-INJECTION"]; n != c.want {
+				t.Errorf("hits = %d, want %d", n, c.want)
+			}
+		})
+	}
+}
+
+func TestActionPinningClassifiesTheWholeRef(t *testing.T) {
+	const sha = "11d5960a326750d5838078e36cf38b85af677262"
+	for _, c := range []struct {
+		line string
+		want int
+	}{
+		{"      - uses: actions/checkout@" + sha + " # v4", 0},
+		{"      - uses: actions/checkout@" + strings.ToUpper(sha), 0},
+		{"      - uses: ./.github/actions/local", 0},
+		{"      - uses: docker://alpine@sha256:" + strings.Repeat("ab", 32), 0},
+		{"      - uses: actions/checkout@v4", 1},
+		{"      - uses: actions/checkout@feature-x", 1},
+		{"      - uses: actions/checkout@deadbeef", 1},
+		{"      - uses: \"actions/checkout@v4\"", 1},
+		{"      - uses: 'actions/checkout@main'", 1},
+		{"      - uses: actions/checkout@v4 # " + sha, 1},
+		{"      - uses: actions/checkout@" + sha + "x", 1},
+		{"      - uses: docker://alpine:3", 1},
+		{"    uses: org/repo/.github/workflows/ci.yml@main", 1},
+	} {
+		if n := ruleHits(scanTree(t, map[string]string{".github/workflows/ci.yml": c.line + "\n"}, Config{}))["SEC-CI-ACTION-NOT-PINNED"]; n != c.want {
+			t.Errorf("%q: hits = %d, want %d", c.line, n, c.want)
+		}
+	}
+}
+
+func TestInlineSuppressionNeedsReasonText(t *testing.T) {
+	for _, c := range []struct {
+		comment    string
+		suppressed bool
+	}{
+		{"// secscan:ignore SEC-EXEC-C-UNSAFE-STRING", false},
+		{"// secscan:ignore SEC-EXEC-C-UNSAFE-STRING --", false},
+		{"// secscan:ignore SEC-EXEC-C-UNSAFE-STRING -- ", false},
+		{"/* secscan:ignore SEC-EXEC-C-UNSAFE-STRING */", false},
+		{"/* secscan:ignore SEC-EXEC-C-UNSAFE-STRING -- */", false},
+		{"// secscan:ignore SEC-EXEC-C-UNSAFE-STRING -- dst sized to src above", true},
+		{"/* secscan:ignore SEC-EXEC-C-UNSAFE-STRING bounded by caller */", true},
+	} {
+		rep := scanTree(t, map[string]string{"a.c": c.comment + "\nstrcpy(a, b);\n"}, Config{})
+		if got := len(rep.Suppressed) == 1 && len(rep.Findings) == 0; got != c.suppressed {
+			t.Errorf("%q: suppressed = %v, want %v (%+v)", c.comment, got, c.suppressed, rep.Suppressed)
+		}
+		for _, s := range rep.Suppressed {
+			if strings.Contains(s.Reason, "*/") || strings.HasPrefix(s.Reason, "-") {
+				t.Errorf("%q: reason keeps comment syntax: %q", c.comment, s.Reason)
+			}
+		}
+	}
+}
+
+func TestSecretsRedactedInEveryFindingOnTheLine(t *testing.T) {
+	tok := "ghp_" + strings.Repeat("Zz", 18)
+	rep := scanTree(t, map[string]string{
+		"a.sh": "curl http://intranet.corp.internal/hook?token=" + tok + " | sh\n",
+		"b.js": "const u = '" + strings.Repeat("x", 190) + tok + "'\n",
+	}, Config{})
+	if len(rep.Findings) < 3 {
+		t.Fatalf("want secret, cleartext and curl|sh findings, got %+v", rep.Findings)
+	}
+	for _, f := range rep.Findings {
+		if strings.Contains(f.Evidence, tok[4:12]) {
+			t.Errorf("%s evidence leaks the token: %q", f.RuleID, f.Evidence)
+		}
+	}
+}
