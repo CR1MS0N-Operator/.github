@@ -13,9 +13,12 @@ call or the clock, so every agent, harness and CI run sees the same findings.
 ## 1. Get the binary
 
 ```bash
-git clone --depth 1 https://github.com/CR1MS0N-Operator/.github /tmp/cr1ms0n-dotgithub
-(cd /tmp/cr1ms0n-dotgithub/secscan && go build -trimpath -o /tmp/secscan ./cmd/secscan)
-/tmp/secscan version
+set -eu
+SECSCAN_DIR=$(mktemp -d)   # private, fresh directory: never run a pre-existing binary
+git clone --depth 1 https://github.com/CR1MS0N-Operator/.github "$SECSCAN_DIR/src"
+(cd "$SECSCAN_DIR/src/secscan" && GOWORK=off go build -trimpath -o "$SECSCAN_DIR/secscan" ./cmd/secscan)
+SECSCAN="$SECSCAN_DIR/secscan"
+"$SECSCAN" version
 ```
 
 Needs Go ≥ the version in `secscan/go.mod`. Pin the clone to a commit sha when results
@@ -26,15 +29,15 @@ must be comparable across runs.
 Run from the repository root (flags go before the directory):
 
 ```bash
-/tmp/secscan scan -format json -out /tmp/secscan.json .   # machine-readable, for you
-/tmp/secscan scan .                                        # human-readable
+"$SECSCAN" scan -format json -out "$SECSCAN_DIR/report.json" .   # machine-readable, for you
+"$SECSCAN" scan .                                                # human-readable
 ```
 
 - Exit `0` pass, `1` findings at or above `fail_on`, `2` the scan could not run (bad
   config, unreadable file). Treat `2` as an error to fix, never as a pass.
 - The repository's config is `.security/secscan.json` (see
   `docs/security-scanning.md` in `CR1MS0N-Operator/.github`). `-fail-on` overrides it.
-- `/tmp/secscan rules` lists every rule with its severity; `-format json` adds the
+- `"$SECSCAN" rules` lists every rule with its severity; `-format json` adds the
   description and remediation.
 
 ## 3. Triage each finding
@@ -64,7 +67,7 @@ Do not treat any finding as an accepted risk unless the repository owner has sai
   // secscan:ignore SEC-CRYPTO-WEAK-HASH -- etag for cache validation, not integrity
   ```
 
-  A suppression without a reason is ignored on purpose.
+  A suppression without reason text (a bare `--`, an empty `/* */`) is ignored on purpose.
 - **Accept a risk** only on the owner's decision: add the finding's fingerprint to the
   baseline file named by `baseline` in the config, with `reason` and `owner`. The report
   lists baseline entries that no longer match under `stale_baseline`; delete those.

@@ -11,6 +11,8 @@ same binary, so a person, CI and any model or agent harness get the same finding
 - A fixed rule set compiled into the binary; `secscan rules` lists it.
 - No network, no clock, no randomness. Files are listed with `git ls-files` (tracked plus
   untracked, honouring `.gitignore`), or walked when the directory is not a work tree.
+- Evidence is redacted: any secret on a matched line is masked in every finding's
+  evidence, not only the secrets rule's.
 - Findings are sorted by path, line, rule and fingerprint, and maps are never iterated
   into the output, so the same tree gives byte-identical JSON, SARIF and text.
 - A finding's fingerprint is `sha256(rule, path, matched line)`: it survives code moving
@@ -26,7 +28,7 @@ same binary, so a person, CI and any model or agent harness get the same finding
 | Transport and crypto | cleartext `ldap://`, cleartext http/ftp/telnet to non-loopback hosts, disabled TLS verification, MD5/SHA-1, non-crypto randomness for tokens |
 | Injection | shell strings built from values, `eval`/`pickle.loads`/unsafe YAML, unbounded C string functions, `system`/`popen`, string-built SQL |
 | Exposure and filesystem | listening on all interfaces, world-writable modes, fixed `/tmp` paths, `curl \| sh` |
-| GitHub Actions | actions not pinned to a commit sha, `pull_request_target`, `write-all`, untrusted context in `run:` |
+| GitHub Actions | `uses:` not pinned to a full commit sha (or a container digest), `pull_request_target`, `write-all`, untrusted context inside a `run:` or `script:` value (an `env:` binding is the fix, not a finding) |
 
 Only the secrets rules run over documentation (`*.md`, `*.txt`, `*.html`, licences) and
 test files (`*_test.go`, `*.test.ts`, `tests/`, `testdata/`, …) by default; prose and
@@ -53,7 +55,7 @@ printed in every report.
 ## Suppressions and accepted risk
 
 - **Inline**, for a false positive: `secscan:ignore <RULE-ID> -- <reason>` on the matched
-  line or the line above it. No reason, no suppression.
+  line or the line above it. No reason text, no suppression.
 - **Baseline**, for an accepted risk decided by the repository owner:
 
   ```json
@@ -74,8 +76,8 @@ The estate has no accepted risks today, so no repository carries a baseline.
 Locally or from any agent:
 
 ```bash
-(cd secscan && go build -o /tmp/secscan ./cmd/secscan)
-/tmp/secscan scan -format json -out secscan.json /path/to/repo
+(cd secscan && GOWORK=off go build -trimpath -o "$HOME/.local/bin/secscan" ./cmd/secscan)
+secscan scan -format json -out secscan.json /path/to/repo
 ```
 
 In CI:
