@@ -1,0 +1,37 @@
+name: secscan CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    name: Go vet + test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: secscan
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: secscan/go.mod
+          cache: false
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  # Dogfood: this repository is scanned by the reusable workflow it ships,
+  # built from the commit under test rather than from main.
+  self-scan:
+    name: Self scan
+    permissions:
+      contents: read
+    uses: ./.github/workflows/security-scan.yml
+    with:
+      secscan-ref: ${{ github.event.pull_request.head.sha || github.sha }}

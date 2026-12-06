@@ -1,0 +1,6 @@
+{
+  "exclude": [
+    "secscan/scanner/rules.go"
+  ],
+  "fail_on": "low"
+}
