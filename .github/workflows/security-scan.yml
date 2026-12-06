@@ -1,0 +1,125 @@
+name: Security Scan
+
+# Reusable workflow: the estate's deterministic security scan.
+#
+# Builds secscan from this repository at `secscan-ref` and runs it over the
+# caller's checkout. Same tree + same secscan ref = byte-identical report, so
+# the job result is a property of the code, not of the runner or the day.
+#
+# The scan job needs only `contents: read`. SARIF upload to code scanning is
+# opt-in (`upload-sarif: true`) and runs in its own job that declares no
+# permissions, so it inherits the caller's token: a caller that opts in grants
+# `security-events: write` (and `actions: read` on a private repository).
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: Config file, relative to the caller's root. Empty uses .security/secscan.json when present.
+        type: string
+        default: ''
+      fail-on:
+        description: Lowest severity that fails the job (info, low, medium, high, critical). Empty uses the config, else high.
+        type: string
+        default: ''
+      secscan-ref:
+        description: Ref of CR1MS0N-Operator/.github to build secscan from. Pin it to a commit sha for a fully reproducible scan.
+        type: string
+        default: main
+      upload-sarif:
+        description: Upload the SARIF report to GitHub code scanning.
+        type: boolean
+        default: false
+    outputs:
+      findings:
+        description: Number of unsuppressed findings.
+        value: ${{ jobs.scan.outputs.findings }}
+
+jobs:
+  scan:
+    name: secscan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      findings: ${{ steps.scan.outputs.findings }}
+    steps:
+      - name: Check out the caller repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Check out secscan
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: CR1MS0N-Operator/.github
+          ref: ${{ inputs.secscan-ref }}
+          path: .secscan-tool
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: .secscan-tool/secscan/go.mod
+          cache: false
+
+      - name: Build secscan
+        working-directory: .secscan-tool/secscan
+        run: go build -trimpath -o "$RUNNER_TEMP/secscan" ./cmd/secscan
+
+      - name: Scan
+        id: scan
+        env:
+          CONFIG: ${{ inputs.config }}
+          FAIL_ON: ${{ inputs.fail-on }}
+        run: |
+          set -uo pipefail
+          # The tool checkout is not part of the caller's code.
+          echo ".secscan-tool/" >> .git/info/exclude
+          args=()
+          [ -n "$CONFIG" ] && args+=(-config "$CONFIG")
+          [ -n "$FAIL_ON" ] && args+=(-fail-on "$FAIL_ON")
+          "$RUNNER_TEMP/secscan" scan "${args[@]}" -format json -out "$RUNNER_TEMP/secscan.json" .
+          status=$?
+          if [ "$status" -ge 2 ]; then
+            echo "::error::secscan could not run (exit $status)"
+            exit "$status"
+          fi
+          "$RUNNER_TEMP/secscan" scan "${args[@]}" -format sarif -out "$RUNNER_TEMP/secscan.sarif" . || true
+          "$RUNNER_TEMP/secscan" scan "${args[@]}" -format text . | tee "$RUNNER_TEMP/secscan.txt" || true
+          findings=$(grep -m1 -o '"findings": [0-9][0-9]*' "$RUNNER_TEMP/secscan.json" | grep -o '[0-9]*$')
+          echo "findings=$findings" >> "$GITHUB_OUTPUT"
+          {
+            echo '### secscan'
+            echo '```'
+            tail -n 1 "$RUNNER_TEMP/secscan.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: secscan-report
+          path: |
+            ${{ runner.temp }}/secscan.json
+            ${{ runner.temp }}/secscan.sarif
+            ${{ runner.temp }}/secscan.txt
+          if-no-files-found: ignore
+
+  upload-sarif:
+    name: Upload SARIF
+    needs: scan
+    if: ${{ always() && inputs.upload-sarif && needs.scan.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download reports
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: secscan-report
+
+      - name: Upload to code scanning
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          sarif_file: secscan.sarif
+          category: secscan
