@@ -64,6 +64,9 @@ jobs:
 
       - name: Build secscan
         working-directory: .secscan-tool/secscan
+        env:
+          # A go.work in the caller must not pull the scanner into its workspace.
+          GOWORK: 'off'
         run: go build -trimpath -o "$RUNNER_TEMP/secscan" ./cmd/secscan
 
       - name: Scan
@@ -78,8 +81,10 @@ jobs:
           args=()
           [ -n "$CONFIG" ] && args+=(-config "$CONFIG")
           [ -n "$FAIL_ON" ] && args+=(-fail-on "$FAIL_ON")
-          "$RUNNER_TEMP/secscan" scan "${args[@]}" -format json -out "$RUNNER_TEMP/secscan.json" .
-          status=$?
+          # Actions runs bash -e: capture exit 1 (findings) so every report is
+          # still written before the step fails.
+          status=0
+          "$RUNNER_TEMP/secscan" scan "${args[@]}" -format json -out "$RUNNER_TEMP/secscan.json" . || status=$?
           if [ "$status" -ge 2 ]; then
             echo "::error::secscan could not run (exit $status)"
             exit "$status"
