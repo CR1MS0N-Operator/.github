@@ -10,8 +10,8 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -69,6 +69,12 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	switch *format {
+	case "text", "json", "sarif":
+	default:
+		fmt.Fprintf(stderr, "secscan: unknown format %q (text, json or sarif)\n", *format)
+		return 2
+	}
 	root := "."
 	switch fs.NArg() {
 	case 0:
@@ -111,25 +117,23 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	w := stdout
-	if *out != "" {
-		f, err := os.Create(*out)
-		if err != nil {
-			fmt.Fprintln(stderr, "secscan:", err)
-			return 2
-		}
-		defer f.Close()
-		w = f
-	}
+	// Render fully before touching -out, so a failure never leaves a
+	// truncated or emptied report behind.
+	var buf bytes.Buffer
 	switch *format {
 	case "text":
-		err = scanner.WriteText(w, rep)
+		err = scanner.WriteText(&buf, rep)
 	case "json":
-		err = scanner.WriteJSON(w, rep)
+		err = scanner.WriteJSON(&buf, rep)
 	case "sarif":
-		err = scanner.WriteSARIF(w, rep)
-	default:
-		err = errors.New("unknown format " + *format)
+		err = scanner.WriteSARIF(&buf, rep)
+	}
+	if err == nil {
+		if *out != "" {
+			err = os.WriteFile(*out, buf.Bytes(), 0o644)
+		} else {
+			_, err = stdout.Write(buf.Bytes())
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, "secscan:", err)
