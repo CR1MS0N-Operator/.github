@@ -20,6 +20,9 @@ module.exports = {
     // bd's own auto-commits ("bd init: initialize beads issue tracking") are
     // tool-generated, not operator changelog material — same class as Merge.
     (message) => /^bd [a-z]+:/.test(message),
+    // Renovate's onboarding commit ("Add renovate.json") is app-generated,
+    // not operator changelog material — same class as Merge.
+    (message) => /^Add renovate\.json/.test(message),
   ],
   rules: {
     'header-max-length': [2, 'always', 100],
